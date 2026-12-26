@@ -12,6 +12,10 @@ pub const QUIT_APP: u32 = 1u32
 /// `mods` bit 0 and `a` are `1` when visible windows exist, `0` otherwise.
 pub const EV_REOPEN: u32 = 19u32
 
+/// OS file-drop event kind (`UI_EV_FILE_DROP` in `ui_host_abi.h`).
+/// Call `Window.take_dropped_files` to read the NUL-separated path list.
+pub const EV_FILE_DROP: u32 = 20u32
+
 /// Generic haptic patterns (`UI_HAPTIC_*` in `ui_host_abi.h`).
 pub const HAPTIC_ALIGNMENT: u32 = 0u32
 pub const HAPTIC_LEVEL_CHANGE: u32 = 1u32
@@ -512,6 +516,13 @@ pub extern service WindowHost {
     /// values in `0..=65535`. Returns `1` on success, or `0` on an invalid/closed host, rejected
     /// slot/syntax/limit, or when unsupported (e.g. Linux/Windows).
     fn font_features(host: u64, face: u64, features: [u8]) -> u64 = "blood_ui_font_features"
+
+    // --- File drop / drag-out (Linux advertises CAP_FILE_DROP; other hosts return 0) ---
+    /// Copies the latest dropped path list as NUL-separated UTF-8 into `out` and clears it.
+    /// Returns the byte length needed when `out` is empty or too small, `0` when none.
+    fn dropped_files(host: u64, mut out: [u8]) -> u64 = "blood_ui_dropped_files"
+    /// Starts an OS drag of NUL-separated absolute paths. Returns `1` when the drag started.
+    fn drag_files(host: u64, paths: [u8]) -> u64 = "blood_ui_drag_files"
 }
 
 /// Raw native-pointer binding for `Window.bind_external`. Kept separate from `WindowHost`
@@ -544,7 +555,7 @@ priv fn host_abi_c_protos() -> str {
 }
 
 /// `ui_host_abi_gen.h`: the C declarations for `DisplayMetrics`, `A11yNode`, `ImeCursor`, and
-/// the 59 `WindowHost` `blood_ui_*` prototypes, derived from Blood via `@derive(abi.C)`.
+/// the 61 `WindowHost` `blood_ui_*` prototypes, derived from Blood via `@derive(abi.C)`.
 /// `window_host_tests.blood` verifies the checked-in header matches this output byte-for-byte.
 pub fn host_abi_c_header() -> str {
     let dm: Option<ui.DisplayMetrics> = .None

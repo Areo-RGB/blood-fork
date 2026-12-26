@@ -78,7 +78,9 @@ typedef struct WlClipState {
     char                           sel_mime[WL_CLIP_MIME_CAP];
     int                            sel_rank;
     struct wl_data_offer          *dnd_offer;
+    bool                           dnd_uri;
     WlClipOffer                    pending_offers[WL_CLIP_PENDING_CAP];
+    bool                           pending_uri[WL_CLIP_PENDING_CAP];
     uint32_t                       last_serial;
     bool                           has_serial;
     uint8_t                       *buf;
@@ -118,6 +120,7 @@ static void wl_clip_destroy_slot(WlClipState *cs) {
     if (cs->src) { wl_data_source_destroy(cs->src); cs->src = NULL; }
     if (cs->sel_offer) { wl_data_offer_destroy(cs->sel_offer); cs->sel_offer = NULL; }
     if (cs->dnd_offer) { wl_data_offer_destroy(cs->dnd_offer); cs->dnd_offer = NULL; }
+    cs->dnd_uri = false;
     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
         if (cs->pending_offers[i].offer) {
             wl_data_offer_destroy(cs->pending_offers[i].offer);
@@ -202,6 +205,7 @@ static void wl_clip_offer_ev(void *d, struct wl_data_offer *offer, const char *m
     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
         if (cs->pending_offers[i].offer == offer) {
             wl_clip_record_mime(cs->pending_offers[i].mime, WL_CLIP_MIME_CAP, &cs->pending_offers[i].rank, mime);
+            if (linux_wayland_offer_is_uri(mime)) cs->pending_uri[i] = true;
             return;
         }
     }
@@ -245,6 +249,7 @@ static void wl_clip_dd_offer(void *d, struct wl_data_device *dev, struct wl_data
         memset(&cs->pending_offers[slot], 0, sizeof(WlClipOffer));
     }
     cs->pending_offers[slot].offer = id;
+    cs->pending_uri[slot] = false;
     wl_data_offer_add_listener(id, &wl_clip_offer_l, cs);
 }
 
@@ -254,9 +259,17 @@ static void wl_clip_dd_enter(void *d, struct wl_data_device *dev, uint32_t ser, 
     if (!cs) { if (id) wl_data_offer_destroy(id); return; }
     if (cs->dnd_offer && cs->dnd_offer != id) wl_data_offer_destroy(cs->dnd_offer);
     cs->dnd_offer = id;
+    cs->dnd_uri = false;
     if (id) {
+        for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
+            if (cs->pending_offers[i].offer == id) {
+                cs->dnd_uri = cs->pending_uri[i];
+                cs->pending_uri[i] = false;
+                break;
+            }
+        }
         (void)wl_clip_take_pending(cs, id, NULL, NULL);
-        wl_data_offer_accept(id, ser, NULL);
+        linux_wayland_accept_drop(id, ser, cs->dnd_uri);
     }
 }
 
@@ -271,7 +284,16 @@ static void wl_clip_dd_leave(void *d, struct wl_data_device *dev) {
 static void wl_clip_dd_motion(void *d, struct wl_data_device *dev, uint32_t tm, wl_fixed_t x, wl_fixed_t y) {
     (void)d; (void)dev; (void)tm; (void)x; (void)y;
 }
-static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
+static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) {
+    (void)dev;
+    WlClipState *cs = (WlClipState *)d;
+    if (!cs || !cs->dnd_offer) return;
+    LinuxShell *s = (LinuxShell *)cs->owner;
+    if (cs->dnd_uri) linux_wayland_finish_drop(s, cs->dnd_offer);
+    wl_data_offer_destroy(cs->dnd_offer);
+    cs->dnd_offer = NULL;
+    cs->dnd_uri = false;
+}
 
 static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *id) {
     (void)dev;

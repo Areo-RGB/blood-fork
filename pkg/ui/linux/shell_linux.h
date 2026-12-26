@@ -78,6 +78,7 @@
 #define EV_BLUR   12u
 #define EV_FOCUS  13u
 #define EV_MODS   14u
+#define EV_FILE_DROP 20u
 
 // HostEvent.mods, as the Mac host sends them.
 #define MOD_PRIMARY 1u
@@ -279,6 +280,13 @@ typedef struct LinuxShell {
     uint64_t  gpu_us[BENCH_MAX];
     uint32_t  gpu_n;
     uint32_t  last_quads, last_runs, last_strokes, last_images;
+
+    // Latest OS file drop as NUL-separated absolute paths, and an in-flight drag-out payload.
+    uint8_t  *drop_paths;
+    size_t    drop_paths_len;
+    struct wl_data_source *drop_drag_src;
+    uint8_t  *drop_drag_uris;
+    size_t    drop_drag_len;
 } LinuxShell;
 
 static inline void ui_linux_scrub(uint8_t *buf, size_t len) {
@@ -293,6 +301,17 @@ UI_LINUX_INTERNAL uint64_t mono_ns(void);
 UI_LINUX_INTERNAL bool     ui_linux_push_locked(LinuxShell *s, HostEvent ev);
 #endif
 UI_LINUX_INTERNAL void     ui_linux_push(LinuxShell *s, HostEvent ev);
+UI_LINUX_INTERNAL void     linux_drop_store(LinuxShell *s, const uint8_t *paths, size_t len);
+UI_LINUX_INTERNAL uint64_t linux_dropped_files(LinuxShell *s, uint8_t *out, uint64_t cap);
+UI_LINUX_INTERNAL void     linux_drop_free(LinuxShell *s);
+UI_LINUX_INTERNAL bool     linux_wayland_offer_is_uri(const char *mime);
+UI_LINUX_INTERNAL void     linux_wayland_accept_drop(struct wl_data_offer *offer, uint32_t serial, bool uri);
+UI_LINUX_INTERNAL void     linux_wayland_finish_drop(LinuxShell *s, struct wl_data_offer *offer);
+UI_LINUX_INTERNAL uint64_t linux_wayland_drag_files(LinuxShell *s, const uint8_t *paths, size_t len);
+UI_LINUX_INTERNAL void     linux_x11_drop_setup(LinuxShell *s);
+UI_LINUX_INTERNAL void     linux_x11_drop_teardown(LinuxShell *s);
+UI_LINUX_INTERNAL bool     linux_x11_drop_event(LinuxShell *s, const xcb_generic_event_t *ev);
+UI_LINUX_INTERNAL uint64_t linux_x11_drag_files(LinuxShell *s, const uint8_t *paths, size_t len);
 UI_LINUX_INTERNAL void     ui_linux_request_repaint(LinuxShell *s);
 UI_LINUX_INTERNAL int      ui_linux_poll_fds(LinuxShell *s, uint64_t host, struct pollfd *display, int timeout);
 UI_LINUX_INTERNAL void     drain_wake(LinuxShell *s);

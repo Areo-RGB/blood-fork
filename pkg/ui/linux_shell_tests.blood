@@ -8228,3 +8228,49 @@ int main(void) {
         assert ran.stderr.contains("ui wgpu: no memory to upload a frame's images")
     }
 }
+
+test "Linux file drop stores NUL-separated paths, posts EV_FILE_DROP, and take clears them" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if !std.sys.Fs.exists("/usr/local/lib/libwgpu_native.so")? { return }
+        assert run_wayland_probe(r##"#include "pkg/ui/linux/shell_linux.c"
+#include <string.h>
+
+static int dummy_gpu;
+UiGpu *ui_gpu_create(const UiSurface *, uint32_t, uint32_t, float) { return (UiGpu *)&dummy_gpu; }
+void ui_gpu_destroy(UiGpu *) {}
+void ui_gpu_enable_transparency(UiGpu *) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+bool ui_gpu_save_png(UiGpu *, const char *) { return true; }
+void ui_gpu_set_theme(UiGpu *, bool) {}
+bool ui_gpu_post_next(UiGpu *, UiLinuxPostPass, void *) { return true; }
+
+int main(void) {
+    if ((blood_ui_capabilities() & UI_CAP_FILE_DROP) == 0uLL) return 1;
+    uint64_t h = blood_ui_open(64u, 64u, (const uint8_t *)"drop", 4u,
+                               UI_WINDOW_HEADLESS_DAEMON | UI_WINDOW_SCALE_1X);
+    if (!h) return 2;
+    LinuxShell *s = g_linux_shell_at[linux_host_slot(h)];
+    if (!s) { blood_ui_close(h); return 3; }
+    static const uint8_t paths[] = "/tmp/a.mp4\0/tmp/b.mp4";
+    linux_drop_store(s, paths, sizeof(paths) - 1u);
+    HostEvent ev[8];
+    uint64_t n = blood_ui_poll(h, 0uLL, ev, 8uLL);
+    bool saw = false;
+    for (uint64_t i = 0uLL; i < n; i++) {
+        if (ev[i].kind == UI_EV_FILE_DROP) saw = true;
+    }
+    if (!saw) { blood_ui_close(h); return 4; }
+    uint64_t need = blood_ui_dropped_files(h, NULL, 0uLL);
+    if (need != sizeof(paths) - 1u) { blood_ui_close(h); return 5; }
+    uint8_t buf[64];
+    uint64_t got = blood_ui_dropped_files(h, buf, sizeof(buf));
+    if (got != need || memcmp(buf, paths, (size_t)need) != 0) { blood_ui_close(h); return 6; }
+    if (blood_ui_dropped_files(h, buf, sizeof(buf)) != 0uLL) { blood_ui_close(h); return 7; }
+    if (blood_ui_drag_files(h, paths, sizeof(paths) - 1u) != 0uLL) { blood_ui_close(h); return 8; }
+    blood_ui_close(h);
+    return 0;
+}
+"##)?
+    }
+}

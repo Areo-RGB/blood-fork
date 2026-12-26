@@ -696,6 +696,7 @@ UI_LINUX_INTERNAL void key_down(LinuxShell *s, uint32_t key) {
 #ifdef UI_LINUX_SHELL_UNITY
 #include "wayland_linux.c"
 #include "x11_linux.c"
+#include "drop_linux.c"
 #endif
 
 // --- Shared dispatch -------------------------------------------------------------------------
@@ -1862,6 +1863,15 @@ static void destroy_shell(LinuxShell *s, bool save_png) {
         }
     }
     pthread_mutex_unlock(&g_linux_slot_mu);
+    linux_drop_free(s);
+    if (s->drop_drag_src) {
+        wl_data_source_destroy(s->drop_drag_src);
+        s->drop_drag_src = NULL;
+    }
+    free(s->drop_drag_uris);
+    s->drop_drag_uris = NULL;
+    s->drop_drag_len = 0u;
+    linux_x11_drop_teardown(s);
     free(s->icon_runs);
     free(s->icon_text);
     free(s->icon_clips);
@@ -1898,6 +1908,7 @@ uint64_t blood_ui_capabilities(void) {
 #if UI_LINUX_HAS_TEXT_INPUT
     caps |= UI_CAP_IME;
 #endif
+    caps |= UI_CAP_FILE_DROP;
     return caps;
 #endif
 }
@@ -2409,6 +2420,18 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
 uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
     (void)host; (void)face; (void)features; (void)features_len; return 0uLL;
 }
+uint64_t blood_ui_dropped_files(uint64_t host, uint8_t *out, uint64_t cap) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead) return 0uLL;
+    return linux_dropped_files(s, out, cap);
+}
+uint64_t blood_ui_drag_files(uint64_t host, const uint8_t *paths, uint64_t len) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || !paths || len == 0uLL) return 0uLL;
+    if (s->kind == UI_SURFACE_WAYLAND) return linux_wayland_drag_files(s, paths, (size_t)len);
+    if (s->kind == UI_SURFACE_XCB) return linux_x11_drag_files(s, paths, (size_t)len);
+    return 0uLL;
+}
 void blood_ui_wait(uint64_t wait_ms) {
     if (wait_ms == 0uLL || tl_linux_in_live_cb) return;
     int timeout = wait_ms > 2000uLL ? 2000 : (int)wait_ms;
@@ -2722,6 +2745,12 @@ uint64_t blood_ui_rearm_fd(uint64_t watch) { (void)watch; return 0u; }
 uint64_t blood_ui_unwatch_fd(uint64_t watch) { (void)watch; return 0u; }
 uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
     (void)host; (void)face; (void)features; (void)features_len; return 0uLL;
+}
+uint64_t blood_ui_dropped_files(uint64_t host, uint8_t *out, uint64_t cap) {
+    (void)host; (void)out; (void)cap; return 0uLL;
+}
+uint64_t blood_ui_drag_files(uint64_t host, const uint8_t *paths, uint64_t len) {
+    (void)host; (void)paths; (void)len; return 0uLL;
 }
 void blood_ui_wait(uint64_t wait_ms) { (void)wait_ms; }
 uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {

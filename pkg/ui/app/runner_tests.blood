@@ -103,6 +103,20 @@ test "Shell sink deduplicates windows, timers, and FDs and retains capacity acro
     assert sh.finish_probe() == .Some(.Add { n: 7i64 })
 }
 
+test "Shell on_files maps dropped paths through a files probe" {
+    let sh = ui.app.Shell.new<Win, Msg>()
+    sh.window(.Main, "Main", 320.0, 200.0)
+    sh.on_files { paths => .Add { n: paths.len().to_i64() } }
+    sh.begin_files_probe(.Main, ["/tmp/a.mp4", "/tmp/b.mp4"])
+    sh.window(.Main, "Main", 320.0, 200.0)
+    sh.on_files { paths => .Add { n: paths.len().to_i64() } }
+    assert sh.finish_probe() == .Some(.Add { n: 2i64 })
+
+    sh.begin_files_probe(.Main, ["/tmp/a.mp4"])
+    sh.window(.Main, "Main", 320.0, 200.0)
+    assert sh.finish_probe() is .None
+}
+
 test "FontSet replaces matching face and weight" {
     let fs = ui.app.FontSet.new()
     assert fs.len() == 0u64

@@ -10,6 +10,7 @@ struct WinDecl<WinId> {
     spec: ui.app.WindowSpec
     close_msg: Option<u64> = .None
     has_change: bool = false
+    has_files: bool = false
 }
 
 @derive(Copy, Eq)
@@ -38,6 +39,7 @@ struct FdDecl {
 enum ShellProbe<WinId> {
     None
     Change { id: WinId, info: ui.WindowInfo }
+    Files { id: WinId }
 }
 
 /// Reusable per-turn declarative sink passed into `shell(state, mut sh)`.
@@ -57,6 +59,7 @@ pub struct Shell<WinId, Msg> {
     priv probe: ShellProbe<WinId> = .None
     priv probe_win: Option<WinId> = .None
     priv probe_reply: Option<Msg> = .None
+    priv probe_paths: Vec<str> = []
 }
 
 /// Creates an empty `Shell<WinId, Msg>` sink.
@@ -77,6 +80,7 @@ pub fn Shell.clear<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>) {
     sh.probe = .None
     sh.probe_win = .None
     sh.probe_reply = .None
+    sh.probe_paths.clear()
 }
 
 /// Number of windows declared on the current turn.
@@ -99,12 +103,29 @@ pub fn Shell.begin_change_probe<WinId: std.Copy, Msg>(mut sh: ui.app.Shell<WinId
     sh.probe_reply = .None
 }
 
-/// Ends the active change probe and returns the message produced by `on_change`, if any.
+/// Starts a file-drop probe for window `id` without clearing already-declared sinks.
+pub fn Shell.begin_files_probe<WinId: std.Copy, Msg>(mut sh: ui.app.Shell<WinId, Msg>, id: WinId, move paths: Vec<str>) {
+    sh.probe = .Files { id }
+    sh.probe_win = .None
+    sh.probe_reply = .None
+    sh.probe_paths = move paths
+}
+
+/// Ends the active change or file-drop probe and returns the message produced by `on_change` or `on_files`, if any.
 pub fn Shell.finish_probe<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>) -> Option<Msg> {
     sh.probe = .None
     sh.probe_win = .None
+    sh.probe_paths.clear()
     let out = move sh.probe_reply
     sh.probe_reply = .None
+    out
+}
+
+priv fn clone_paths(src: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..src.len() {
+        out.push(src[i].clone())
+    }
     out
 }
 
@@ -146,6 +167,11 @@ pub fn Shell.window_with<WinId: std.Copy + std.Eq, Msg>(mut sh: ui.app.Shell<Win
         if id == pid { sh.probe_reply = .None }
         return
     }
+    if sh.probe is .Files { id: pid } {
+        sh.probe_win = .Some(id)
+        if id == pid { sh.probe_reply = .None }
+        return
+    }
     if !(sh.probe is .None) {
         sh.probe_win = .Some(id)
         return
@@ -159,6 +185,7 @@ pub fn Shell.window_with<WinId: std.Copy + std.Eq, Msg>(mut sh: ui.app.Shell<Win
             sh.items[j].spec = spec
             sh.items[j].close_msg = .None
             sh.items[j].has_change = false
+            sh.items[j].has_files = false
             sh.last_win = .Some(j)
             return
         }
@@ -179,6 +206,22 @@ pub fn Shell.on_close<WinId, Msg>(mut sh: ui.app.Shell<WinId, Msg>, move msg: Ms
     if sh.last_win is .Some(ix) && ix < sh.items.len() {
         let m = push_msg(mut sh, move msg)
         sh.items[ix].close_msg = .Some(m)
+    }
+}
+
+/// Attaches a file-drop callback to the most recently declared window, or answers an active
+/// files probe. On `EV_FILE_DROP`, `Runner` calls `Window.take_dropped_files` and re-runs the
+/// shell so `send(paths)` produces the message.
+pub fn Shell.on_files<WinId: std.Eq, Msg>(mut sh: ui.app.Shell<WinId, Msg>, send: |Vec<str>| -> Msg) {
+    if sh.probe is .Files { id } {
+        if sh.probe_win is .Some(wid) && wid == id {
+            sh.probe_reply = .Some(send(clone_paths(sh.probe_paths)))
+        }
+        return
+    }
+    if !(sh.probe is .None) { return }
+    if sh.last_win is .Some(ix) && ix < sh.items.len() {
+        sh.items[ix].has_files = true
     }
 }
 

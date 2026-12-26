@@ -30,6 +30,8 @@ pub struct WindowSlot<WinId, Msg> {
     priv opened_this_turn: bool = false
     priv focused: bool = false
     priv has_change: bool = false
+    priv has_files: bool = false
+    priv pending_files: Vec<str> = []
     priv last_info: Option<ui.WindowInfo> = .None
     priv hidden_by_user: bool = false
     priv applied_origin: Option<ui.app.Point> = .None
@@ -87,6 +89,7 @@ priv enum ShellCommit {
 @derive(Copy)
 priv enum PendingShell<Msg> {
     Change { seq: u64, info: ui.WindowInfo }
+    Files { seq: u64 }
     Msg { seq: u64, commit: ShellCommit, msg: Msg }
 }
 
@@ -110,6 +113,7 @@ pub enum TurnPump<Msg> {
     Draw { pub slot: u64 }
     On { pub slot: Option<u64>, pub msg: Msg }
     ShellChange { pub slot: u64, pub info: ui.WindowInfo }
+    ShellFiles { pub slot: u64 }
 }
 
 priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
@@ -365,6 +369,7 @@ pub struct Runner<WinId, Msg> {
     priv carried_quit_seq: u64 = 0u64
     priv carried_changes: Vec<CarriedChange> = []
     priv shell_probe_change: Option<CarriedChange> = .None
+    priv shell_probe_files: Option<u64> = .None
     priv windowless_later: Vec<WindowlessLater<Msg>> = []
     priv windowless_later_floor: u64 = 0u64
     priv next_later_id: u64 = 1u64
@@ -493,6 +498,7 @@ priv fn clear_carried_on_quit<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) {
     r.carried_quit_seq = 0u64
     r.windowless_later_floor = 0u64
     r.shell_probe_change = .None
+    r.shell_probe_files = .None
 }
 
 /// Closes all active FD watches and live windows. Idempotent.
@@ -897,11 +903,13 @@ pub fn Runner.reconcile_windows<WinId: std.Copy + std.Eq, Msg>(mut r: ui.app.Run
         let decl_id: WinId = r.sh.items[di].id
         let decl_spec: ui.app.WindowSpec = r.sh.items[di].spec
         let decl_has_change = r.sh.items[di].has_change
+        let decl_has_files = r.sh.items[di].has_files
         match find_live(r, decl_id) {
             .Some(ix) => {
                 clear_closed_by_user(mut r, decl_id)
                 diff_window_props(mut r.live[ix], shell_title_slice(r.sh, di), decl_spec, on_macos, r.headless)
                 r.live[ix].has_change = decl_has_change
+                r.live[ix].has_files = decl_has_files
             }
             .None => {
                 if is_closed_by_user(r, decl_id) { di += 1u64; continue }
@@ -939,6 +947,7 @@ pub fn Runner.reconcile_windows<WinId: std.Copy + std.Eq, Msg>(mut r: ui.app.Run
                         opened_this_turn: true
                         focused: false
                         has_change: decl_has_change
+                        has_files: decl_has_files
                         last_info: .None
                     }
                     copy_bytes(shell_title_slice(r.sh, di), mut lw.title_bytes)
@@ -1693,6 +1702,33 @@ priv fn queue_window_changes<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) needs
     }
 }
 
+priv fn clone_drop_paths(src: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..src.len() {
+        out.push(src[i].clone())
+    }
+    out
+}
+
+priv fn queue_pending_files_for<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, ix: u64) {
+    if ix >= r.live.len() || !r.live[ix].has_files || r.live[ix].pending_files.is_empty() { return }
+    let seq = r.live[ix].seq
+    let i = r.pending_shell.len()
+    while i > 0u64 {
+        i -= 1u64
+        if r.pending_shell[i] is .Files { seq: s } && s == seq { return }
+    }
+    r.pending_shell.push(PendingShell<Msg>.Files { seq })
+}
+
+priv fn queue_pending_files<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) {
+    let i: u64 = 0u64
+    while i < r.live.len() {
+        queue_pending_files_for(mut r, i)
+        i += 1u64
+    }
+}
+
 priv fn clear_pending_shell<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) {
     r.pending_shell.clear()
 }
@@ -1887,6 +1923,18 @@ priv fn advance_shell<WinId: std.Copy, Msg>(mut r: ui.app.Runner<WinId, Msg>) ->
                     .None => continue
                 }
             }
+            .Some(.Files { seq }) => {
+                match find_live_seq(r, seq) {
+                    .Some(ix) => {
+                        if !r.live[ix].has_files || r.live[ix].pending_files.is_empty() { continue }
+                        r.cur_slot = ix
+                        r.phase = .ShellProbe
+                        r.shell_probe_files = .Some(seq)
+                        return .ShellFiles { slot: ix }
+                    }
+                    .None => continue
+                }
+            }
             .Some(.Msg { seq, commit, msg }) => {
                 if seq != 0u64 {
                     match find_live_seq(r, seq) {
@@ -1965,6 +2013,7 @@ priv fn finish_routing<WinId: std.Copy + std.Eq, Msg: std.Clone>(mut r: ui.app.R
         let _ = prune_carried_changes(mut r)
         queue_carried_changes(mut r)
         queue_window_changes(mut r)
+        queue_pending_files(mut r)
         let now = r.now_ns()
         queue_due_windowless_later(mut r, now)
         fire_due_shell_timers(mut r, now)
@@ -2051,6 +2100,15 @@ priv fn advance_route<WinId: std.Copy + std.Eq, Msg: std.Clone>(mut r: ui.app.Ru
         } else if ev.kind == ui.engine.EV_BLUR {
             r.live[ix].focused = false
             queue_window_change_for(mut r, ix)
+        } else if ev.kind == ui.engine.EV_FILE_DROP {
+            if r.live[ix].has_files {
+                let paths = r.live[ix].sh.take_dropped_files()
+                if !paths.is_empty() {
+                    r.live[ix].pending_files = move paths
+                    queue_pending_files_for(mut r, ix)
+                }
+            }
+            continue
         }
         let (rd, pump) = ui.engine.RouteDriver.begin_step(mut r.live[ix].sh, ev, mut r.live[ix].session.scene)
         if !(pump is .Done) {
@@ -2347,6 +2405,7 @@ pub fn Runner.abort_turn<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) {
         ci += 1u64
     }
     r.shell_probe_change = .None
+    r.shell_probe_files = .None
     match r.phase {
         .Idle | .Stepping | .Routing => ()
         .ShellDraw => {
@@ -2411,6 +2470,7 @@ pub fn Runner.begin_pre_shell<WinId: std.Copy, Msg>(mut r: ui.app.Runner<WinId, 
     let _ = prune_carried_changes(mut r)
     queue_carried_changes(mut r)
     queue_window_changes(mut r)
+    queue_pending_files(mut r)
     advance_shell(mut r)
 }
 
@@ -2449,6 +2509,25 @@ pub fn Runner.finish_shell_change<WinId: std.Copy, Msg>(mut r: ui.app.Runner<Win
             r.shell_on_window = true
             r.shell_cmd_floor = r.live[slot].session.cmd_floor()
             r.shell_commit = .Change { seq: r.live[slot].seq, info }
+            r.phase = .Shell
+            return .On { slot: .Some(slot), msg: move msg }
+        }
+    }
+    r.shell_on_window = false
+    r.phase = .Shell
+    advance_shell(mut r)
+}
+
+pub fn Runner.finish_shell_files<WinId: std.Copy, Msg>(mut r: ui.app.Runner<WinId, Msg>, slot: u64) -> ui.app.TurnPump<Msg> needs { ui.WindowHost } {
+    r.shell_probe_files = .None
+    let reply = r.sh.finish_probe()
+    if slot < r.live.len() { r.live[slot].pending_files.clear() }
+    if move reply is .Some(msg) {
+        if slot < r.live.len() {
+            r.cur_slot = slot
+            r.shell_on_window = true
+            r.shell_cmd_floor = r.live[slot].session.cmd_floor()
+            r.shell_commit = .None
             r.phase = .Shell
             return .On { slot: .Some(slot), msg: move msg }
         }
@@ -2697,13 +2776,22 @@ pub fn Runner.next<WinId: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg
         if shell_mode != 0u8 {
             let mode = shell_mode
             shell_mode = 0u8
-            if mode == 3u8 { r.sh.begin_change_probe(r.slot_id(probe_slot), probe_info) } else { r.sh.clear() }
+            if mode == 3u8 {
+                r.sh.begin_change_probe(r.slot_id(probe_slot), probe_info)
+            } else if mode == 4u8 {
+                let paths = if probe_slot < r.live.len() { clone_drop_paths(r.live[probe_slot].pending_files) } else { [] }
+                r.sh.begin_files_probe(r.slot_id(probe_slot), move paths)
+            } else {
+                r.sh.clear()
+            }
             shell(state, mut r.sh)
             if mode == 1u8 {
                 r.reconcile_windows()
                 pump = r.begin_pre_shell()
             } else if mode == 3u8 {
                 pump = r.finish_shell_change(probe_slot, probe_info)
+            } else if mode == 4u8 {
+                pump = r.finish_shell_files(probe_slot)
             }
         }
         match move pump {
@@ -2755,6 +2843,11 @@ pub fn Runner.next<WinId: std.Copy + std.Eq + std.Storable, S: std.Storable, Msg
                 probe_slot = slot
                 probe_info = info
                 shell_mode = 3u8
+                pump = .Done
+            }
+            .ShellFiles { slot } => {
+                probe_slot = slot
+                shell_mode = 4u8
                 pump = .Done
             }
         }
@@ -2820,6 +2913,9 @@ pub fn run<S, Msg: std.Clone + std.Storable>(
                     pump = r.end_on_any(slot, move sink)
                 }
                 .ShellChange { .. } => {
+                    pump = .Done
+                }
+                .ShellFiles { .. } => {
                     pump = .Done
                 }
             }

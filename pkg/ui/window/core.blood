@@ -26,6 +26,8 @@ pub const EV_COMMIT: u32 = 16u32
 pub const EV_A11Y_ACTION: u32 = 17u32
 /// Key released: `mods` = modifier bits, `a` = named `HOST_KEY_*` or lowercase unshifted scalar (0 if none), `b` = raw hardware key code.
 pub const EV_KEY_UP: u32 = 18u32
+/// OS file drop: call `Window.take_dropped_files` for the path list (`UI_EV_FILE_DROP`).
+pub const EV_FILE_DROP: u32 = 20u32
 /// `EV_COMMIT` `mods` bit set when active marked/preedit text preceded the commit.
 pub const COMMIT_COMPOSED: u32 = 1u32
 /// Auto-repeat flag on `EV_KEY`, `EV_TEXT`, and uncomposed `EV_COMMIT` (`UI_MOD_REPEAT` in `ui_host_abi.h`).
@@ -573,6 +575,58 @@ pub fn Window.clipboard_read(sh: ui.Window) -> Option<str> needs { ui.WindowHost
 /// Writes UTF-8 `text` to the native system pasteboard when supported; empty `text` clears it.
 pub fn Window.clipboard_write(sh: ui.Window, text: str) -> bool needs { ui.WindowHost } {
     ui.engine.host_clipboard_write(sh.core.host_handle(), text)
+}
+
+priv fn decode_dropped_paths(bytes: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    if bytes.is_empty() { return out }
+    loop (start: u64 = 0u64) {
+        let end: u64 = std.bytes.find_byte(bytes, start, bytes.len(), 0u8)
+        if end == start { return [] }
+        let path: str = try {
+            std.bytes.to_str(bytes[start..end])?
+        } catch {
+            std.Malformed { .. } => return []
+        }
+        if !path.starts_with("/") { return [] }
+        out.push(move path)
+        if end == bytes.len() { break out }
+        continue(end + 1u64)
+    }
+}
+
+priv fn encode_dropped_paths(paths: [str]) -> Option<Vec<u8>> {
+    if paths.is_empty() { return .None }
+    let raw = std.bytes.Bytes.new()
+    for i in 0u64..paths.len() {
+        let p = paths[i]
+        if p.is_empty() || !p.starts_with("/") { return .None }
+        if i > 0u64 { raw.push_byte(0u8) }
+        raw.push_str(p)
+    }
+    .Some(std.bytes.Bytes.into_vec(move raw))
+}
+
+/// Takes the latest OS file-drop path list for this window (`CAP_FILE_DROP`).
+/// Returns an empty list when the host has no drop, the capability is unset, or the payload is invalid.
+pub fn Window.take_dropped_files(sh: ui.Window) -> Vec<str> needs { ui.WindowHost } {
+    if sh.core.host_handle() == 0u64 || !sh.caps.has(ui.CAP_FILE_DROP) { return [] }
+    provide { std.mem.Arena } {
+        let empty: [u8] = std.slice.new<u8>(0, 0)
+        let n = ui.WindowHost.dropped_files(sh.core.host_handle(), mut empty)
+        if n == 0u64 || n > 16777216u64 { return [] }
+        let buf: [u8] = std.slice.new<u8>(n, 0u8)
+        let got = ui.WindowHost.dropped_files(sh.core.host_handle(), mut buf)
+        if got != n { return [] }
+        decode_dropped_paths(buf)
+    }
+}
+
+/// Starts an OS drag of absolute file paths out of this window (`CAP_FILE_DROP`).
+pub fn Window.drag_files(sh: ui.Window, paths: [str]) -> bool needs { ui.WindowHost } {
+    if sh.core.host_handle() == 0u64 || !sh.caps.has(ui.CAP_FILE_DROP) { return false }
+    let .Some(raw) = encode_dropped_paths(paths) else { return false }
+    ui.WindowHost.drag_files(sh.core.host_handle(), raw.view_of()) == 1u64
 }
 
 namespace ui.engine
