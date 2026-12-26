@@ -241,7 +241,7 @@ test "clicking Add counts up" {
 ## More windows and other platforms
 
 - Several windows, panels and overlays: `ui.app.Runner` in the [`ui.app`](app/) package. Add it with `Dep { name: "ui.app", source: .Blood, allow_ffi: true }`. Its `on` takes `mut cmds: ui.Cmds<Msg>` and returns nothing.
-- File dialogs, notifications, the clipboard for files and PNG images, and stored credentials: [`ui.desktop`](desktop/README.md). On Linux it returns `Unsupported`, and Windows has no notifications or stored credentials.
+- File dialogs, notifications, the clipboard for files and PNG images, and stored credentials: [`ui.desktop`](desktop/README.md). On Linux, dialogs start `kdialog`, file clipboard uses `wl-copy --type text/uri-list` and `wl-paste`, and notifications start `notify-send`. Windows has no notifications or stored credentials.
 - Browser: [`ui.web`](web/README.md). Android: [`ui.android`](android/README.md). iOS: `ui.ios.Surface`.
 - A terminal pane inside a `ui` window: [`ui.terminal`](terminal/README.md).
 - Terminal apps use the separate [`tui`](../tui/README.md) package.
@@ -263,7 +263,7 @@ test "clicking Add counts up" {
 - On the desktop, only the left mouse button reaches your app. Right and middle clicks are not delivered.
 - Single-line text fields turn tabs and line breaks into spaces and drop other control characters.
 - The `frost` style works only on macOS. It needs `overlay: true` and a fill that is not fully opaque, and at most 8 frosted nodes draw per frame.
-- On Linux there is no screen reader support, no input method under Wayland, and no horizontal scrolling. Triangle edges are not antialiased.
+- On Linux there is no screen reader support, no input method under Wayland, and no horizontal scrolling. Triangle edges are not antialiased. File drop and drag-out use `Window.take_dropped_files`, `Window.drag_files`, and `ui.app.Shell.on_files`.
 
 ## Further reading
 

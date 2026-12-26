@@ -1248,6 +1248,7 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
     UiSurface sd = { .kind = UI_SURFACE_XCB, .display = s->xcb, .xcb_window = s->xwin };
     s->gpu = ui_gpu_create(&sd, s->w_pt, s->h_pt, s->scale);
     s->kind = UI_SURFACE_XCB;
+    linux_x11_drop_setup(s);
     return s->gpu != NULL;
 }
 
@@ -1287,7 +1288,9 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
     while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
         uint8_t type = ev->response_type & 0x7Fu;
         bool synthetic = (ev->response_type & 0x80u) != 0u;
-        if (type == XCB_CLIENT_MESSAGE) {
+        if (linux_x11_drop_event(s, ev)) {
+            /* XDND handled */
+        } else if (type == XCB_CLIENT_MESSAGE) {
             const xcb_client_message_event_t *cm = (const xcb_client_message_event_t *)ev;
             if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
                 && cm->type == s->wm_protocols && cm->data.data32[0] == s->wm_delete) {

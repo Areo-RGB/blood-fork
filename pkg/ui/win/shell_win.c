@@ -1,5 +1,5 @@
 // Native Windows desktop shell for Blood UI (pkg/ui/win/shell_win.c):
-// Implements all 59 blood_ui_* host functions from pkg/ui/ui_host_abi.h backed by:
+// Implements all 61 blood_ui_* host functions from pkg/ui/ui_host_abi.h backed by:
 // - pkg/ui/ui_host_table.h (Win32 SRWLOCK + CONDITION_VARIABLE 16-slot ABA-safe handle table)
 // - pkg/ui/ui_ime.h (RFC-3629 UTF-8 clamping + UiImeCommitQueue FIFO)
 // - pkg/ui/win/d3d12_win.c (owned D3D12 renderer + offline signed DXIL)
@@ -3935,6 +3935,16 @@ uint64_t blood_ui_unwatch_fd(uint64_t watch) {
 // 47. blood_ui_font_features (unsupported on Windows; returns 0 cleanly)
 uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
     (void)host; (void)face; (void)features; (void)features_len;
+    return 0uLL;
+}
+
+uint64_t blood_ui_dropped_files(uint64_t host, uint8_t *out, uint64_t cap) {
+    (void)host; (void)out; (void)cap;
+    return 0uLL;
+}
+
+uint64_t blood_ui_drag_files(uint64_t host, const uint8_t *paths, uint64_t len) {
+    (void)host; (void)paths; (void)len;
     return 0uLL;
 }
 

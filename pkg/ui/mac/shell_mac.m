@@ -5039,6 +5039,16 @@ uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *fea
     return ok ? 1uLL : 0uLL;
 }
 
+uint64_t blood_ui_dropped_files(uint64_t host, uint8_t *out, uint64_t cap) {
+    (void)host; (void)out; (void)cap;
+    return 0uLL;
+}
+
+uint64_t blood_ui_drag_files(uint64_t host, const uint8_t *paths, uint64_t len) {
+    (void)host; (void)paths; (void)len;
+    return 0uLL;
+}
+
 // Cancels every live one-shot FD watch bound to host through fd_watch_cancel_and_drain_locked.
 // Caller holds a borrow on host and MUST NOT hold s->mu or g_shells.
 static void unwatch_all_fds_for_host(uint64_t host) {

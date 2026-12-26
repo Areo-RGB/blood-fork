@@ -667,13 +667,13 @@ test "decode_nul_paths and decode_single_utf8 reject empty segments, NUL, and in
     assert (try ui.desktop.decode_single_utf8(bad, "notification identifier")) is .Err(.Failed { .. })
 }
 
-test "Host.Live returns Unsupported on Linux and Windows and still validates inputs first" {
+test "Host.Live validates inputs first and keeps remaining Linux and Windows operations Unsupported" {
     if !(std.os.target() is .Linux || std.os.target() is .Windows) {
         return
     }
     let nul_s: str = with_byte("x", 0u8, "y")
-    provide { ui.desktop.DesktopSys, ui.desktop.Host.Live } {
-        // Validation errors happen before reaching the C stub.
+    provide { ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.SystemEnv } {
+        // Validation errors happen before reaching the C host.
         assert (try ui.desktop.open_url("javascript:alert(1)")) is .Err(.InvalidUrl { .. })
         assert (try ui.desktop.open_url("mailto:#?subject=hi")) is .Err(.InvalidUrl { .. })
         assert (try ui.desktop.set_dock_badge(.Some(nul_s.clone()))) is .Err(.InvalidInput { .. })
@@ -694,24 +694,27 @@ test "Host.Live returns Unsupported on Linux and Windows and still validates inp
         assert (try ui.desktop.dismiss_notification("")) is .Err(.InvalidInput { .. })
         assert (try ui.desktop.dismiss_notification(with_byte("x", 0u8, "y"))) is .Err(.InvalidInput { .. })
 
-        // Ops that remain stubbed on both Linux and Windows return Unsupported without side effects.
+        // Dock badges stay unsupported on Linux and Windows. Notification dismiss and click
+        // polling stay unsupported on Linux because `notify-send` does not own a click queue.
         assert (try ui.desktop.set_dock_badge(.Some("1"))) is .Err(.Unsupported)
         assert (try ui.desktop.set_dock_badge(.None)) is .Err(.Unsupported)
-        assert (try ui.desktop.notify(ui.desktop.Notification { title: "Hi", body: "There", subtitle: .Some("Sub"), identifier: .Some("tag-1") })) is .Err(.Unsupported)
         assert (try ui.desktop.dismiss_notification("tag-1")) is .Err(.Unsupported)
         assert (try ui.desktop.poll_notification_click()) is .Err(.Unsupported)
+        if std.os.target() is .Windows {
+            assert (try ui.desktop.notify(ui.desktop.Notification { title: "Hi", body: "There", subtitle: .Some("Sub"), identifier: .Some("tag-1") })) is .Err(.Unsupported)
+        }
 
         if std.os.target() is .Linux {
-            // Linux links desktop_stub.c for all operations.
-            assert (try ui.desktop.open_files(ui.desktop.OpenFileOptions {})) is .Err(.Unsupported)
-            assert (try ui.desktop.save_file(ui.desktop.SaveFileOptions {})) is .Err(.Unsupported)
-            assert (try ui.desktop.open_url("https://example.com")) is .Err(.Unsupported)
-            assert (try ui.desktop.reveal_file("/tmp/a.txt")) is .Err(.Unsupported)
-            assert (try ui.desktop.clipboard_read_files()) is .Err(.Unsupported)
-            assert (try ui.desktop.clipboard_write_files(["/tmp/a.txt"])) is .Err(.Unsupported)
-            assert (try ui.desktop.clipboard_read_png()) is .Err(.Unsupported)
-            let png: [u8; 4] = [0x89u8, 0x50u8, 0x4eu8, 0x47u8]
-            assert (try ui.desktop.clipboard_write_png(png)) is .Err(.Unsupported)
+            // Linux implements dialogs, URLs, reveal, clipboard, and notify in linux/desktop_linux.c.
+            // Avoid opening a modal kdialog, posting a live notification, or launching xdg-open.
+            assert (try ui.desktop.reveal_file("/no/such/blood-desktop-reveal-path")) is .Err(.Failed { .. })
+            if (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") == "" {
+                assert (try ui.desktop.clipboard_read_files()) is .Err(.Failed { .. })
+                assert (try ui.desktop.clipboard_write_files(["/tmp/a.txt"])) is .Err(.Failed { .. })
+                assert (try ui.desktop.clipboard_read_png()) is .Err(.Failed { .. })
+                let png: [u8; 4] = [0x89u8, 0x50u8, 0x4eu8, 0x47u8]
+                assert (try ui.desktop.clipboard_write_png(png)) is .Err(.Failed { .. })
+            }
         } else {
             // Windows implements dialogs, open_url, reveal_file, and clipboard in win/desktop_win.c;
             // avoid opening modal UI or Explorer, and check POSIX-path and mixed file/dir refusal.
@@ -721,17 +724,6 @@ test "Host.Live returns Unsupported on Linux and Windows and still validates inp
 
         // Optional string fields are borrowed into DesktopSys without heap-cloning (>23-byte strings).
         let long_s: str = repeated_ascii(64u64, 'x')
-        let long_open = ui.desktop.OpenFileOptions {
-            title: .Some(long_s.clone()),
-            prompt: .Some(long_s.clone()),
-            directory: .Some(long_s.clone()),
-        }
-        let long_save = ui.desktop.SaveFileOptions {
-            title: .Some(long_s.clone()),
-            prompt: .Some(long_s.clone()),
-            directory: .Some(long_s.clone()),
-            default_name: .Some(long_s.clone()),
-        }
         let long_badge: Option<str> = .Some(long_s.clone())
         let long_note = ui.desktop.Notification {
             title: "Hi",
@@ -739,15 +731,11 @@ test "Host.Live returns Unsupported on Linux and Windows and still validates inp
             subtitle: .Some(long_s.clone()),
             identifier: .Some(long_s.clone()),
         }
-        let long_path: str = with_byte("/", 'p', long_s)
         let sys_a0: u64 = std.perf.heap_allocs()
-        if std.os.target() is .Linux {
-            assert (try ui.desktop.open_files(long_open)) is .Err(.Unsupported)
-            assert (try ui.desktop.save_file(long_save)) is .Err(.Unsupported)
-            assert (try ui.desktop.reveal_file(long_path)) is .Err(.Unsupported)
-        }
         assert (try ui.desktop.set_dock_badge(long_badge)) is .Err(.Unsupported)
-        assert (try ui.desktop.notify(long_note)) is .Err(.Unsupported)
+        if std.os.target() is .Windows {
+            assert (try ui.desktop.notify(long_note)) is .Err(.Unsupported)
+        }
         assert (try ui.desktop.dismiss_notification(long_s)) is .Err(.Unsupported)
         assert std.perf.heap_allocs() == sys_a0
     }
@@ -935,6 +923,36 @@ test "Host.Live enforces headless macOS guards without UI or clipboard access" {
         }
         ui.desktop.DesktopSys.result_free(0u64)
         ui.desktop.DesktopSys.result_free(999999u64)
+    }
+}
+
+test "Linux desktop host compiles with -Werror and round-trips file URI lists" {
+    if !std.os.linux() {
+        return
+    }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let prod = run_cmd([
+            "clang-23", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror",
+            "-fsyntax-only", "-Ipkg/ui/desktop", "pkg/ui/desktop/linux/desktop_linux.c",
+        ])?
+        assert prod.status is std.sys.Exit.Code { code: 0 }
+
+        let td = std.r#test.TempDir.with_prefix("ui_desktop_linux_tests")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let bin: str = td.join("desktop_linux_tests")?
+        let built = run_cmd([
+            "clang-23", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror",
+            "-DBLOOD_UI_DESKTOP_TESTING",
+            "-Ipkg/ui/desktop",
+            "pkg/ui/desktop/linux/desktop_linux.c",
+            "pkg/ui/desktop/linux/desktop_linux_tests.c",
+            "-o", bin.clone(),
+        ])?
+        assert built.status is std.sys.Exit.Code { code: 0 }
+
+        let ran = run_cmd([bin])?
+        assert ran.status is std.sys.Exit.Code { code: 0 }
+        assert ran.stdout.contains("desktop_linux_tests=ok")
     }
 }
 
