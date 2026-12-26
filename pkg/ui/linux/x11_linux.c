@@ -1222,7 +1222,6 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
         cs->atom_prop = intern(s->xcb, "BLOOD_UI_CLIPBOARD");
         cs->atom_incr = intern(s->xcb, "INCR");
     }
-    linux_x11_drop_setup(s);
     if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE) {
         xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, s->wm_protocols, XCB_ATOM_ATOM, 32, 1, &s->wm_delete);
     }
@@ -1249,6 +1248,7 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
     UiSurface sd = { .kind = UI_SURFACE_XCB, .display = s->xcb, .xcb_window = s->xwin };
     s->gpu = ui_gpu_create(&sd, s->w_pt, s->h_pt, s->scale);
     s->kind = UI_SURFACE_XCB;
+    linux_x11_drop_setup(s);
     return s->gpu != NULL;
 }
 

@@ -8274,3 +8274,139 @@ int main(void) {
 "##)?
     }
 }
+
+test "X11 drop setup runs after the live window kind is XCB" {
+    provide { std.sys.FsSys, std.sys.SystemFs } {
+        let x11 = std.sys.Fs.read_text("pkg/ui/linux/x11_linux.c")?
+        let ox = x11.find("UI_LINUX_INTERNAL bool open_x11(") ?? 0
+        let kind = x11.find("    s->kind = UI_SURFACE_XCB;\n    linux_x11_drop_setup(s);") ?? 0
+        let setup = x11.find("    linux_x11_drop_setup(s);") ?? 0
+        assert ox > 0
+        assert kind > ox
+        assert setup > kind
+    }
+}
+
+test "X11 live window advertises XdndAware and accepts a synthetic file drop" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        if !std.sys.Fs.exists("/usr/local/lib/libwgpu_native.so")? { return }
+        assert run_wayland_probe(r##"#include "pkg/ui/linux/shell_linux.c"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int dummy_gpu;
+UiGpu *ui_gpu_create(const UiSurface *, uint32_t, uint32_t, float) { return (UiGpu *)&dummy_gpu; }
+void ui_gpu_destroy(UiGpu *) {}
+void ui_gpu_enable_transparency(UiGpu *) {}
+void ui_gpu_resize(UiGpu *, uint32_t, uint32_t, float) {}
+bool ui_gpu_save_png(UiGpu *, const char *) { return true; }
+void ui_gpu_set_theme(UiGpu *, bool) {}
+bool ui_gpu_post_next(UiGpu *, UiLinuxPostPass, void *) { return true; }
+
+static xcb_atom_t intern_c(xcb_connection_t *c, const char *name) {
+    xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(
+        c, xcb_intern_atom(c, 0, (uint16_t)strlen(name), name), NULL);
+    xcb_atom_t a = r ? r->atom : XCB_ATOM_NONE;
+    free(r);
+    return a;
+}
+
+int main(void) {
+    const char *dpy = getenv("DISPLAY");
+    if (!dpy || !dpy[0]) return 0;
+    unsetenv("WAYLAND_DISPLAY");
+    uint64_t h = blood_ui_open(80u, 80u, (const uint8_t *)"xdnd", 4u, UI_WINDOW_SCALE_1X);
+    if (!h) return 1;
+    LinuxShell *s = g_linux_shell_at[linux_host_slot(h)];
+    if (!s || s->kind != UI_SURFACE_XCB || !s->xwin) { blood_ui_close(h); return 2; }
+
+    xcb_connection_t *src = xcb_connect(NULL, NULL);
+    if (!src || xcb_connection_has_error(src)) { blood_ui_close(h); return 3; }
+    xcb_atom_t aware = intern_c(src, "XdndAware");
+    xcb_get_property_reply_t *pr = xcb_get_property_reply(
+        src, xcb_get_property(src, 0, s->xwin, aware, XCB_ATOM_ANY, 0, 1), NULL);
+    int aware_ok = pr && pr->format == 32 && xcb_get_property_value_length(pr) >= 4;
+    uint32_t ver = aware_ok ? *(const uint32_t *)xcb_get_property_value(pr) : 0u;
+    free(pr);
+    if (!aware_ok || ver < 3u) { xcb_disconnect(src); blood_ui_close(h); return 4; }
+
+    xcb_screen_t *scr = xcb_setup_roots_iterator(xcb_get_setup(src)).data;
+    xcb_window_t swin = xcb_generate_id(src);
+    xcb_create_window(src, XCB_COPY_FROM_PARENT, swin, scr->root, 0, 0, 8, 8, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, scr->root_visual, 0, NULL);
+    xcb_map_window(src, swin);
+    xcb_atom_t sel = intern_c(src, "XdndSelection");
+    xcb_atom_t uri = intern_c(src, "text/uri-list");
+    xcb_set_selection_owner(src, swin, sel, XCB_CURRENT_TIME);
+    xcb_flush(src);
+
+    xcb_client_message_event_t cm;
+    memset(&cm, 0, sizeof(cm));
+    cm.response_type = XCB_CLIENT_MESSAGE;
+    cm.format = 32;
+    cm.window = s->xwin;
+    cm.type = intern_c(src, "XdndEnter");
+    cm.data.data32[0] = swin;
+    cm.data.data32[1] = (5u << 24);
+    cm.data.data32[2] = uri;
+    xcb_send_event(src, 0, s->xwin, XCB_EVENT_MASK_NO_EVENT, (const char *)&cm);
+    cm.type = intern_c(src, "XdndPosition");
+    cm.data.data32[0] = swin;
+    cm.data.data32[2] = (40u << 16) | 40u;
+    cm.data.data32[4] = intern_c(src, "XdndActionCopy");
+    xcb_send_event(src, 0, s->xwin, XCB_EVENT_MASK_NO_EVENT, (const char *)&cm);
+    cm.type = intern_c(src, "XdndDrop");
+    cm.data.data32[0] = swin;
+    cm.data.data32[2] = XCB_CURRENT_TIME;
+    xcb_send_event(src, 0, s->xwin, XCB_EVENT_MASK_NO_EVENT, (const char *)&cm);
+    xcb_flush(src);
+
+    int saw_sel_req = 0;
+    int saw_drop = 0;
+    for (int i = 0; i < 40; i++) {
+        HostEvent ev[16];
+        uint64_t n = blood_ui_poll(h, 20uLL, ev, 16uLL);
+        for (uint64_t k = 0; k < n; k++) {
+            if (ev[k].kind == UI_EV_FILE_DROP) saw_drop = 1;
+        }
+        xcb_generic_event_t *e;
+        while ((e = xcb_poll_for_event(src)) != NULL) {
+            if ((e->response_type & 0x7fu) == XCB_SELECTION_REQUEST) {
+                saw_sel_req = 1;
+                xcb_selection_request_event_t *sr = (xcb_selection_request_event_t *)e;
+                const char *uris = "file:///tmp/blood-xdnd-drop.mp4\r\n";
+                xcb_atom_t prop = sr->property != XCB_ATOM_NONE ? sr->property : sr->target;
+                xcb_change_property(src, XCB_PROP_MODE_REPLACE, sr->requestor, prop, uri, 8,
+                                    (uint32_t)strlen(uris), uris);
+                xcb_selection_notify_event_t notify;
+                memset(&notify, 0, sizeof(notify));
+                notify.response_type = XCB_SELECTION_NOTIFY;
+                notify.requestor = sr->requestor;
+                notify.selection = sr->selection;
+                notify.target = sr->target;
+                notify.time = sr->time;
+                notify.property = prop;
+                xcb_send_event(src, 0, sr->requestor, XCB_EVENT_MASK_NO_EVENT, (const char *)&notify);
+                xcb_flush(src);
+            }
+            free(e);
+        }
+        if (saw_drop) break;
+    }
+    uint8_t buf[128];
+    uint64_t got = blood_ui_dropped_files(h, buf, sizeof(buf));
+    int path_ok = got == strlen("/tmp/blood-xdnd-drop.mp4")
+        && memcmp(buf, "/tmp/blood-xdnd-drop.mp4", (size_t)got) == 0;
+    xcb_destroy_window(src, swin);
+    xcb_disconnect(src);
+    blood_ui_close(h);
+    if (!saw_sel_req) return 5;
+    if (!saw_drop) return 6;
+    if (!path_ok) return 7;
+    return 0;
+}
+"##)?
+    }
+}

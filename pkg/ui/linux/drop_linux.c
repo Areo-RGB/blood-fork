@@ -434,6 +434,7 @@ UI_LINUX_INTERNAL void linux_x11_drop_setup(LinuxShell *s) {
         if (st->xdnd_aware != XCB_ATOM_NONE) {
             xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, st->xdnd_aware,
                                 XCB_ATOM_ATOM, 32, 1, &ver);
+            xcb_flush(s->xcb);
         }
     }
     pthread_mutex_unlock(&g_drop_mu);
